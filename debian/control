@@ -1,0 +1,28 @@
+Source: fxsound-linux
+Section: sound
+Priority: optional
+Maintainer: FxSound Linux ARM64 Maintainers <fxsound-linux-arm64@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), cmake (>= 3.22), ninja-build, pkg-config,
+ libpipewire-0.3-dev, libspa-0.2-dev,
+ libgtk-3-dev, libx11-dev, libxext-dev, libxrandr-dev, libxinerama-dev,
+ libxcursor-dev, libxcomposite-dev, libxrender-dev, libxfixes-dev, libxi-dev,
+ libfreetype6-dev, libfontconfig1-dev, libasound2-dev
+Standards-Version: 4.7.0
+Homepage: https://github.com/harshitethic/fxsound-linux-macos
+Rules-Requires-Root: no
+
+Package: fxsound-linux
+Architecture: arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, pipewire
+Recommends: wireplumber | pipewire-media-session
+Suggests: rtkit
+Description: FxSound real-time audio enhancer (Linux ARM64 port)
+ Unofficial native Linux port of the open-source FxSound audio enhancer.
+ It preserves the upstream DfxDsp processing engine and original factory
+ presets and exposes a PipeWire virtual sink named "FxSound".
+ .
+ Applications play into the virtual FxSound sink, the real upstream DfxDsp
+ engine processes 48 kHz stereo float32 audio, and the result is routed to
+ the selected PipeWire output. The package includes the per-user daemon,
+ the JUCE desktop UI, factory presets, a systemd user unit and a desktop
+ entry. The daemon runs as a normal user and needs no root privileges.

@@ -5,6 +5,15 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# ARM64 portability: the legacy DfxDsp sources assume signed char (as on
+# x86_64), while AArch64 Linux defaults char to unsigned. Keep the reference
+# behaviour with -fsigned-char. NEON is part of the baseline AArch64 ISA and
+# is used by the optimising compiler without -march=native.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  add_compile_options(-fsigned-char)
+  message(STATUS "FxSound ARM64 build: baseline AArch64 NEON, -fsigned-char enabled")
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/dsp_sources.cmake")
 
 file(GLOB_RECURSE FXSOUND_HEADERS
@@ -75,6 +84,14 @@ target_include_directories(preset_roundtrip_test PRIVATE
 )
 target_link_libraries(preset_roundtrip_test PRIVATE fxsound_dsp)
 
+# Portable DSP runtime test: float32 stereo 48 kHz, engine lifecycle, preset
+# loading and block processing without physical audio hardware.
+add_executable(dsp_arm64_test "${CMAKE_CURRENT_LIST_DIR}/tests/dsp_arm64_test.cpp")
+target_include_directories(dsp_arm64_test PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}/../dsp/include"
+)
+target_link_libraries(dsp_arm64_test PRIVATE fxsound_dsp)
+
 option(FXSOUND_BUILD_PIPEWIRE "Build the PipeWire realtime backend" ON)
 if(FXSOUND_BUILD_PIPEWIRE)
   find_package(PkgConfig QUIET)
@@ -113,7 +130,7 @@ if(EXISTS "${FXSOUND_JUCE_DIR}/CMakeLists.txt")
   # configuring JUCE, so this must be a global compiler flag rather than only
   # a target-level option.
   if(UNIX AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include utility")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include utility -include cstdint")
   endif()
 
   add_subdirectory("${FXSOUND_JUCE_DIR}" "${CMAKE_BINARY_DIR}/JUCE" EXCLUDE_FROM_ALL)

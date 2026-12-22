@@ -1,0 +1,5 @@
+#!/bin/sh
+# Start the per-user FxSound DSP service on demand, then open the UI.
+# Runs as the normal desktop user; no root privileges are required.
+systemctl --user start fxsound-linux.service >/dev/null 2>&1 || true
+exec /usr/libexec/fxsound-linux/fxsound-ui "$@"

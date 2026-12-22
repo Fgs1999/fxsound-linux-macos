@@ -1,0 +1,7 @@
+#!/bin/sh
+set -e
+
+# Do not stop or disable user services from a root maintainer script.
+# Users can stop their own service with:
+#   systemctl --user disable --now fxsound-linux.service
+exit 0

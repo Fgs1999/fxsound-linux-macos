@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+    fi
+    echo "FxSound Linux installed."
+    echo "To start the per-user daemon:"
+    echo "  systemctl --user daemon-reload"
+    echo "  systemctl --user enable --now fxsound-linux.service"
+    echo "Or run 'fxsound-linux' to start the service and open the UI."
+    echo "No system audio settings or PipeWire defaults were changed."
+fi
+
+exit 0

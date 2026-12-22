@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=FxSound Linux
+GenericName=Audio Enhancer
+Comment=FxSound real-time audio enhancement for Linux
+Exec=/usr/bin/fxsound-linux
+Icon=fxsound-linux
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupNotify=true

@@ -1,0 +1,18 @@
+[Unit]
+Description=FxSound Linux real-time DSP
+After=pipewire.service wireplumber.service
+Wants=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/fxsound-linux/fxsoundd
+ExecStartPost=/usr/libexec/fxsound-linux/fxsound-rt-priority
+Environment=FXSOUND_SINK_NAME=fxsound_sink
+Environment=FXSOUND_SINK_DESCRIPTION=FxSound
+Environment=FXSOUND_OUTPUT_NAME=fxsound_processed_output
+EnvironmentFile=-/etc/fxsound-linux/fxsound-linux.conf
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=default.target

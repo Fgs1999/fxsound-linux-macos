@@ -1,0 +1,414 @@
+name: Debian 13 ARM64 package
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'linux/**'
+      - 'dsp/**'
+      - 'audiopassthru/**'
+      - 'fxsound/**'
+      - 'debian/**'
+      - 'tests/**'
+      - 'install.sh'
+      - 'uninstall.sh'
+      - 'VERSION'
+      - '.github/workflows/build-debian-arm64.yml'
+  pull_request:
+    paths:
+      - 'linux/**'
+      - 'dsp/**'
+      - 'audiopassthru/**'
+      - 'fxsound/**'
+      - 'debian/**'
+      - 'tests/**'
+      - 'install.sh'
+      - 'uninstall.sh'
+      - 'VERSION'
+      - '.github/workflows/build-debian-arm64.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-debian-arm64:
+    name: Debian 13 ARM64 build, tests and .deb
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    container:
+      image: debian:13
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 1G
+
+    steps:
+      - name: Install container bootstrap tools
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Verify ARM64 runner
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/logs artifacts/test-results dist
+          runner_arch="$(uname -m)"
+          deb_arch="$(dpkg --print-architecture)"
+          echo "uname -m: $runner_arch"
+          echo "dpkg --print-architecture: $deb_arch"
+          test "$runner_arch" = "aarch64"
+          test "$deb_arch" = "arm64"
+
+      - name: Install Debian 13 build dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libpipewire-0.3-dev libspa-0.2-dev \
+            libgtk-3-dev libx11-dev libxext-dev libxrandr-dev \
+            libxinerama-dev libxcursor-dev libxcomposite-dev \
+            libxrender-dev libxfixes-dev libxi-dev \
+            libfreetype6-dev libfontconfig1-dev libasound2-dev \
+            dpkg-dev file binutils ccache xz-utils
+
+      - name: Architecture and toolchain report
+        run: |
+          set -euo pipefail
+          {
+            echo "runner uname -m: $(uname -m)"
+            echo "runner dpkg --print-architecture: $(dpkg --print-architecture)"
+            echo "container OS: $(. /etc/os-release && echo "$PRETTY_NAME")"
+            echo "kernel: $(uname -r)"
+            echo "gcc: $(gcc --version | head -n1)"
+            echo "g++: $(g++ --version | head -n1)"
+            echo "cmake: $(cmake --version | head -n1)"
+            echo "ninja: $(ninja --version)"
+            echo "pkg-config libpipewire-0.3: $(pkg-config --modversion libpipewire-0.3)"
+            echo "pkg-config libspa-0.2: $(pkg-config --modversion libspa-0.2)"
+            echo "dpkg-deb: $(dpkg-deb --version | head -n1)"
+          } | tee artifacts/architecture.txt
+
+      - name: Cache JUCE 6.1.6 source
+        id: cache-juce
+        uses: actions/cache@v4
+        with:
+          path: linux/.deps/JUCE
+          key: juce-6.1.6-v1
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('linux/CMakeLists.txt', 'linux/dsp_sources.cmake') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Fetch JUCE 6.1.6
+        if: steps.cache-juce.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch 6.1.6 \
+            https://github.com/juce-framework/JUCE.git linux/.deps/JUCE \
+            2>&1 | tee artifacts/logs/fetch-juce.log
+
+      - name: Configure release build
+        run: |
+          set -euo pipefail
+          cmake -S linux -B linux/build-release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DFXSOUND_BUILD_PIPEWIRE=ON \
+            -DFXSOUND_JUCE_DIR="$GITHUB_WORKSPACE/linux/.deps/JUCE" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            2>&1 | tee artifacts/logs/configure-release.log
+
+      - name: Build daemon, UI and tests (2 jobs)
+        run: |
+          set -euo pipefail
+          cmake --build linux/build-release \
+            --target fxsound_pipewire fxsound_linux_ui \
+              dsp_smoke preset_audio_test preset_roundtrip_test dsp_arm64_test \
+            --parallel 2 \
+            2>&1 | tee artifacts/logs/build-release.log
+
+      - name: Verify AArch64 binaries and collect dependencies
+        run: |
+          set -euo pipefail
+          DAEMON="linux/build-release/fxsound_pipewire"
+          UI="linux/build-release/fxsound_linux_ui_artefacts/Release/FxSound Linux"
+          for binary in "$DAEMON" "$UI" \
+              linux/build-release/dsp_smoke linux/build-release/dsp_arm64_test; do
+            test -x "$binary"
+            readelf -h "$binary" | grep -q "Machine:.*AArch64" \
+              || { echo "ERROR: not an AArch64 ELF binary: $binary"; exit 1; }
+          done
+          {
+            echo "== uname -m =="
+            uname -m
+            echo
+            echo "== dpkg --print-architecture =="
+            dpkg --print-architecture
+            echo
+            echo "== file (built binaries) =="
+            file "$DAEMON" "$UI" \
+              linux/build-release/dsp_smoke linux/build-release/dsp_arm64_test
+            echo
+            echo "== readelf -h fxsound_pipewire =="
+            readelf -h "$DAEMON"
+            echo
+            echo "== readelf -h FxSound Linux =="
+            readelf -h "$UI"
+            echo
+            echo "== ldd fxsound_pipewire =="
+            ldd "$DAEMON"
+            echo
+            echo "== ldd FxSound Linux =="
+            ldd "$UI"
+          } | tee artifacts/dependencies.txt
+
+      - name: Run DSP and Linux tests
+        run: |
+          set -uo pipefail
+          mkdir -p artifacts/test-results
+          fail=0
+          run_test() {
+            local name="$1"
+            shift
+            local log="artifacts/test-results/${name}.log"
+            echo ">>> $name"
+            if "$@" >"$log" 2>&1; then
+              echo "PASS: $name"
+              echo "PASS" > "artifacts/test-results/${name}.status"
+            else
+              local rc=$?
+              echo "FAIL: $name (exit $rc)"
+              echo "FAIL exit=$rc" > "artifacts/test-results/${name}.status"
+              fail=1
+            fi
+            cat "$log"
+          }
+
+          run_test dsp_smoke linux/build-release/dsp_smoke
+          run_test preset_audio_test_general \
+            linux/build-release/preset_audio_test linux/factory-presets/1.fac
+          run_test preset_roundtrip_test linux/build-release/preset_roundtrip_test
+          run_test dsp_arm64_test \
+            linux/build-release/dsp_arm64_test linux/factory-presets
+          run_test test_uninstall_sink bash tests/test_uninstall_sink.sh
+          run_test rt_priority_syntax sh -n linux/fxsound-rt-priority.sh
+
+          {
+            echo "Release test summary:"
+            for status in artifacts/test-results/*.status; do
+              echo "$(basename "$status" .status): $(cat "$status")"
+            done
+          } | tee artifacts/test-results/summary.txt
+          exit "$fail"
+
+      - name: Configure AddressSanitizer core build
+        run: |
+          set -euo pipefail
+          cmake -S linux -B linux/build-asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DFXSOUND_BUILD_PIPEWIRE=OFF \
+            -DFXSOUND_JUCE_DIR=/nonexistent \
+            -DCMAKE_C_FLAGS="-fsanitize=address -fno-omit-frame-pointer -g" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address -fno-omit-frame-pointer -g" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address" \
+            2>&1 | tee artifacts/logs/configure-asan.log
+
+      - name: Build AddressSanitizer core targets (2 jobs)
+        run: |
+          set -euo pipefail
+          cmake --build linux/build-asan \
+            --target dsp_smoke preset_audio_test preset_roundtrip_test dsp_arm64_test \
+            --parallel 2 \
+            2>&1 | tee artifacts/logs/build-asan.log
+
+      - name: Run AddressSanitizer checks
+        run: |
+          set -uo pipefail
+          sysctl -w vm.mmap_rnd_bits=28 >/dev/null 2>&1 || true
+          export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1"
+          fail=0
+          run_asan_test() {
+            local name="$1"
+            shift
+            local log="artifacts/test-results/asan_${name}.log"
+            echo ">>> asan_$name"
+            if "$@" >"$log" 2>&1; then
+              echo "PASS: asan_$name"
+              echo "PASS" > "artifacts/test-results/asan_${name}.status"
+            else
+              local rc=$?
+              echo "FAIL: asan_$name (exit $rc)"
+              echo "FAIL exit=$rc" > "artifacts/test-results/asan_${name}.status"
+              fail=1
+            fi
+            cat "$log"
+          }
+
+          run_asan_test dsp_smoke linux/build-asan/dsp_smoke
+          run_asan_test preset_audio_test \
+            linux/build-asan/preset_audio_test linux/factory-presets/1.fac
+          run_asan_test preset_roundtrip_test linux/build-asan/preset_roundtrip_test
+          run_asan_test dsp_arm64_test \
+            linux/build-asan/dsp_arm64_test linux/factory-presets
+
+          {
+            echo
+            echo "AddressSanitizer test summary:"
+            for status in artifacts/test-results/asan_*.status; do
+              echo "$(basename "$status" .status): $(cat "$status")"
+            done
+          } | tee -a artifacts/test-results/summary.txt
+          exit "$fail"
+
+      - name: Build Debian ARM64 package
+        run: |
+          set -euo pipefail
+          chmod +x linux/packaging/build-deb.sh
+          linux/packaging/build-deb.sh linux/build-release dist/fxsound-linux-arm64.deb \
+            2>&1 | tee artifacts/logs/build-deb.log
+
+      - name: Validate Debian package
+        run: |
+          set -euo pipefail
+          DEB="dist/fxsound-linux-arm64.deb"
+          test -s "$DEB"
+
+          {
+            echo "== uname -m =="
+            uname -m
+            echo
+            echo "== dpkg --print-architecture =="
+            dpkg --print-architecture
+            echo
+            echo "== sha256 =="
+            sha256sum "$DEB"
+            echo
+            echo "== dpkg-deb --info =="
+            dpkg-deb --info "$DEB"
+            echo
+            echo "== dpkg-deb --contents =="
+            dpkg-deb --contents "$DEB"
+            echo
+            echo "== dpkg-deb --field Architecture =="
+            dpkg-deb --field "$DEB" Architecture
+            echo
+            echo "== dpkg-deb --field Version =="
+            dpkg-deb --field "$DEB" Version
+            echo
+            echo "== dpkg-deb --field Depends =="
+            dpkg-deb --field "$DEB" Depends
+            echo
+            echo "== dpkg-deb --field Recommends =="
+            dpkg-deb --field "$DEB" Recommends
+          } | tee artifacts/package-info.txt
+
+          (cd dist && sha256sum fxsound-linux-arm64.deb > fxsound-linux-arm64.deb.sha256)
+          cp dist/fxsound-linux-arm64.deb.sha256 artifacts/
+
+          pkg_arch="$(dpkg-deb --field "$DEB" Architecture)"
+          test "$pkg_arch" = "arm64"
+          pkg_depends="$(dpkg-deb --field "$DEB" Depends)"
+          test -n "$pkg_depends"
+          echo "$pkg_depends" | grep -q "libpipewire-0.3-0t64" \
+            || { echo "ERROR: libpipewire dependency missing"; exit 1; }
+
+          EXTRACT="$(mktemp -d)"
+          trap 'rm -rf "$EXTRACT"' EXIT
+          dpkg-deb -x "$DEB" "$EXTRACT"
+
+          {
+            echo "== extracted files =="
+            find "$EXTRACT" -type f -printf '%M %s %p\n' | sort -k3
+            echo
+            echo "== ELF architecture check =="
+            elf_count=0
+            while IFS= read -r -d '' file_path; do
+              description="$(file -b "$file_path")"
+              if echo "$description" | grep -q "ELF"; then
+                elf_count=$((elf_count + 1))
+                echo "$file_path: $description"
+                echo "$description" | grep -q "ARM aarch64" \
+                  || { echo "ERROR: non-AArch64 ELF found: $file_path"; exit 1; }
+              fi
+            done < <(find "$EXTRACT" -type f -print0)
+            echo "ELF files checked: $elf_count"
+            test "$elf_count" -ge 2
+            test "$elf_count" -eq 2
+          } | tee artifacts/package-architecture.txt
+
+          test -x "$EXTRACT/usr/libexec/fxsound-linux/fxsoundd"
+          test -x "$EXTRACT/usr/libexec/fxsound-linux/fxsound-ui"
+          test -x "$EXTRACT/usr/libexec/fxsound-linux/fxsound-rt-priority"
+          test -x "$EXTRACT/usr/bin/fxsound-linux"
+          test -s "$EXTRACT/usr/libexec/fxsound-linux/fxsoundd"
+          test -s "$EXTRACT/usr/libexec/fxsound-linux/fxsound-ui"
+          preset_count="$(find "$EXTRACT/usr/share/fxsound-linux/presets" \
+            -name '*.fac' -size +0c | wc -l)"
+          test "$preset_count" -eq 13
+          test -f "$EXTRACT/etc/fxsound-linux/fxsound-linux.conf"
+          test -f "$EXTRACT/usr/lib/systemd/user/fxsound-linux.service"
+          test -f "$EXTRACT/usr/share/applications/fxsound-linux.desktop"
+          test -f "$EXTRACT/usr/share/icons/hicolor/256x256/apps/fxsound-linux.png"
+          echo "Package validation: PASS (13 factory presets, 2 AArch64 executables)" \
+            | tee -a artifacts/package-architecture.txt
+
+      - name: Install and remove package smoke test on Debian 13
+        run: |
+          set -euo pipefail
+          mkdir -p /usr/sbin
+          printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
+          chmod +x /usr/sbin/policy-rc.d
+          apt-get install -y --no-install-recommends ./dist/fxsound-linux-arm64.deb \
+            2>&1 | tee artifacts/logs/package-install.log
+          dpkg -s fxsound-linux | tee artifacts/installed-status.txt
+          test -x /usr/libexec/fxsound-linux/fxsoundd
+          test -x /usr/libexec/fxsound-linux/fxsound-ui
+          test -f /usr/share/fxsound-linux/presets/General.fac
+          test -f /etc/fxsound-linux/fxsound-linux.conf
+          test -f /usr/lib/systemd/user/fxsound-linux.service
+          test -f /usr/share/applications/fxsound-linux.desktop
+          test ! -e /etc/systemd/system/multi-user.target.wants/fxsound-linux.service
+          apt-get purge -y fxsound-linux 2>&1 | tee artifacts/logs/package-remove.log
+          if dpkg -s fxsound-linux >/dev/null 2>&1; then
+            echo "ERROR: package still installed after purge"
+            exit 1
+          fi
+          rm -f /usr/sbin/policy-rc.d
+          echo "Install/purge smoke test: PASS" | tee artifacts/package-install-smoke.txt
+
+      - name: Upload .deb artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fxsound-linux-arm64-deb
+          path: |
+            dist/fxsound-linux-arm64.deb
+            dist/fxsound-linux-arm64.deb.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload logs, test results and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fxsound-linux-arm64-reports
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 30

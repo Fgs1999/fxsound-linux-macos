@@ -174,9 +174,16 @@ std::filesystem::path state_dir() {
 }
 
 std::filesystem::path preset_dir() {
+    if (const char* packaged = std::getenv("FXSOUND_PRESET_DIR")) {
+        if (*packaged) return std::filesystem::path(packaged);
+    }
     if (const char* home = std::getenv("HOME"))
         return std::filesystem::path(home) / ".local/share/fxsound-linux/presets";
     return std::filesystem::path(".");
+}
+
+std::filesystem::path system_preset_dir() {
+    return std::filesystem::path("/usr/share/fxsound-linux/presets");
 }
 
 std::filesystem::path autosave_dir() {
@@ -283,9 +290,17 @@ void save_audio_settings_unlocked(App& app) {
 }
 
 std::filesystem::path preset_path_for_name(const std::string& name) {
-    if (const auto* preset = find_factory_preset(name))
-        return preset_dir() / preset->file;
-    return {};
+    const auto* preset = find_factory_preset(name);
+    if (!preset) return {};
+
+    std::error_code ec;
+    const auto user_path = preset_dir() / preset->file;
+    if (std::filesystem::exists(user_path, ec)) return user_path;
+
+    const auto system_path = system_preset_dir() / preset->file;
+    if (std::filesystem::exists(system_path, ec)) return system_path;
+
+    return user_path;
 }
 
 std::filesystem::path default_preset_path(App& app) {
@@ -475,6 +490,8 @@ std::string json_escape(const std::string& value) {
     return out;
 }
 
+int create_output_stream(App& app);
+
 void registry_global(void* userdata, uint32_t id, uint32_t,
                      const char* type, uint32_t,
                      const spa_dict* props) {
@@ -495,19 +512,43 @@ void registry_global(void* userdata, uint32_t id, uint32_t,
     if (!description || !*description)
         description = node_name;
 
-    std::lock_guard<std::mutex> lock(app->outputs_mutex);
-    auto it = std::find_if(app->outputs.begin(), app->outputs.end(),
-                           [id](const OutputDevice& d) { return d.id == id; });
-    OutputDevice value{id, node_name, description};
-    if (it == app->outputs.end())
-        app->outputs.push_back(std::move(value));
-    else
-        *it = std::move(value);
+    bool auto_select = false;
+    std::string selected;
+    {
+        std::lock_guard<std::mutex> lock(app->outputs_mutex);
+        auto it = std::find_if(app->outputs.begin(), app->outputs.end(),
+                               [id](const OutputDevice& d) { return d.id == id; });
+        OutputDevice value{id, node_name, description};
+        if (it == app->outputs.end())
+            app->outputs.push_back(std::move(value));
+        else
+            *it = std::move(value);
 
-    std::sort(app->outputs.begin(), app->outputs.end(),
-              [](const OutputDevice& a, const OutputDevice& b) {
-                  return a.description < b.description;
-              });
+        std::sort(app->outputs.begin(), app->outputs.end(),
+                  [](const OutputDevice& a, const OutputDevice& b) {
+                      return a.description < b.description;
+                  });
+
+        // Fresh installs have no saved output-node yet. Select the first
+        // visible physical PipeWire sink without changing system defaults.
+        if (app->selected_output_name.empty() && !app->outputs.empty()) {
+            app->selected_output_name = app->outputs.front().name;
+            selected = app->selected_output_name;
+            auto_select = true;
+        }
+    }
+
+    if (auto_select && app->sink) {
+        std::fprintf(stderr, "FxSound: no saved output; auto-selected PipeWire sink '%s'\n",
+                     selected.c_str());
+        if (create_output_stream(*app) == 0) {
+            save_output_name(selected);
+        } else {
+            std::lock_guard<std::mutex> lock(app->outputs_mutex);
+            if (app->selected_output_name == selected)
+                app->selected_output_name.clear();
+        }
+    }
 }
 
 void registry_global_remove(void* userdata, uint32_t id) {
@@ -1191,6 +1232,9 @@ int connect_streams(App& app) {
         1);
     if (rc < 0) return rc;
 
+    // With no selected output yet, the registry callback will auto-select a
+    // physical sink and create the processed output stream.
+    if (selected_output_name_copy(app).empty()) return 0;
     return create_output_stream(app);
 }
 
@@ -1224,10 +1268,8 @@ int main(int argc, char** argv) {
     }
     if (app.selected_output_name.empty()) {
         std::fprintf(stderr,
-            "FxSound: no physical output selected. Set FXSOUND_TARGET_OBJECT "
-            "or install with linux/install-user.sh so the current physical sink is saved.\n");
-        pw_deinit();
-        return 4;
+            "FxSound: no saved output yet; will auto-select the first PipeWire sink "
+            "(or set FXSOUND_TARGET_OBJECT to override).\n");
     }
 
     app.loop = pw_main_loop_new(nullptr);
